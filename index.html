@@ -39,13 +39,14 @@ table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;p
 
 <div id="homeView" class="hidden">
   <div class="card row"><div class="grow"><h1>Machine Audit</h1><div class="sub" id="who"></div></div><button class="sec" onclick="logout()">Sign out</button></div>
-  <div class="card">
+  <div class="card row" style="padding:10px"><button id="tabNew" onclick="tab('new')">New Audit</button><button id="tabHist" class="sec" onclick="tab('hist')">Audits &amp; Reports</button></div>
+  <div class="card" id="paneNew">
     <h2>Start a new audit</h2>
     <label class="sub">Audit name</label><input id="aName" placeholder="e.g. Audit June 2027">
     <label class="sub">Factory</label><select id="aFactory"></select>
     <button onclick="startAudit()">Start Audit</button>
   </div>
-  <div class="card"><h2>Previous audits</h2><div id="history" class="scroll"></div></div>
+  <div class="card hidden" id="paneHist"><h2>Audits &amp; Reports</h2><div class="sub" style="margin-bottom:8px">Tap Report to download the Excel report of any audit, finished or in progress.</div><div id="history"></div></div>
 </div>
 
 <div id="auditView" class="hidden">
@@ -64,7 +65,8 @@ table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;p
     <div class="sub">Type a count number or the last digits of a serial/SAP number to search. Scanner must be in keyboard mode (types code + Enter). Tap the box if focus is lost.</div>
   </div>
   <div class="card row">
-    <button class="sec" onclick="exportAudit()">Export Excel</button>
+    <button class="sec" onclick="exportAudit()">Export Report</button>
+    <button class="sec hidden" id="reopenBtn" onclick="reopenAudit()">Reopen Audit</button>
     <button class="red" id="finishBtn" onclick="finishAudit()">Finish Audit</button>
   </div>
   <div class="card"><h2>Missing machines (not scanned yet)</h2><div class="scroll"><table id="missTbl"></table></div></div>
@@ -96,18 +98,26 @@ async function login(){
 }
 function logout(){sessionStorage.removeItem('auditUser');location.reload()}
 async function init(){
-  $('who').textContent='Signed in as '+(user.name||user.username);
+  $('who').textContent='Signed in as '+(user.name||user.username)+(isSuper()?' · Super Admin':'');
   $('aFactory').innerHTML=FACTORIES.map(f=>`<option>${esc(f)}</option>`).join('');
   await new Promise(res=>{let first=true;machinesCol.onSnapshot(s=>{machines=s.docs.map(d=>(Object.assign({id:d.id},d.data())));if(first){first=false;res()}},()=>res())});
   goHome();
 }
-async function goHome(){
-  if(cam)stopCam();
-  if(unsub){unsub();unsub=null} show('homeView');
-  let s;try{s=await auditsCol.orderBy('startedAt','desc').limit(30).get()}catch(e){s={empty:true,docs:[]}}
-  $('history').innerHTML=s.empty?'<div class="sub">No audits yet</div>':'<table>'+s.docs.map(d=>{const a=d.data();
-    return `<tr><td><b>${esc(a.name)}</b><div class="sub">${esc(a.factory)} · ${esc(a.startedBy)}</div></td><td>${esc(a.status)}</td><td><button class="sec" onclick="openAudit('${d.id}')">Open</button></td></tr>`}).join('')+'</table>';
+const isSuper=()=>!!user&&user.superAdmin===true;
+let hist={};
+function tab(t){$('paneNew').classList.toggle('hidden',t!=='new');$('paneHist').classList.toggle('hidden',t!=='hist');$('tabNew').className=t==='new'?'':'sec';$('tabHist').className=t==='hist'?'':'sec';if(t==='hist')loadHistory()}
+function goHome(t){if(cam)stopCam();if(unsub){unsub();unsub=null}show('homeView');tab(t||'new')}
+async function loadHistory(){
+  const box=$('history');box.innerHTML='<div class="sub">Loading…</div>';
+  let q;try{q=await auditsCol.orderBy('startedAt','desc').limit(50).get()}catch(e){box.innerHTML='<div class="sub">Could not load audits (offline?)</div>';return}
+  hist={};q.docs.forEach(d=>hist[d.id]=d.data());
+  box.innerHTML=q.empty?'<div class="sub">No audits yet</div>':'<table>'+q.docs.map(d=>{const a=d.data(),st=stats(a),dt=a.startedAt&&a.startedAt.toDate?a.startedAt.toDate().toLocaleDateString():'';
+    return `<tr><td><b>${esc(a.name)}</b><div class="sub">${esc(a.factory)} · ${esc(a.startedBy)} · ${dt}</div><div class="sub">${esc(a.status)} · ${st.okIds.size}/${a.expected.length} found · ${st.missing.length} missing</div></td><td style="white-space:nowrap"><button class="sec" onclick="openAudit('${d.id}')">Open</button> <button onclick="exportAudit(hist['${d.id}'])">Report</button>${isSuper()?` <button class="sec" onclick="renameAudit('${d.id}')">Rename</button> <button class="red" onclick="deleteAudit('${d.id}')">Delete</button>`:''}</td></tr>`}).join('')+'</table>';
 }
+async function renameAudit(id){if(!isSuper())return;const n=prompt('New audit name',hist[id].name);if(!n||!n.trim())return;await auditsCol.doc(id).update({name:n.trim()});loadHistory()}
+async function deleteAudit(id){if(!isSuper())return;if(!confirm('Delete "'+hist[id].name+'" and all its scans? This cannot be undone.'))return;await auditsCol.doc(id).delete();loadHistory()}
+function reopenAudit(){if(!isSuper()||!confirm('Reopen this audit for more scanning?'))return;const F=firebase.firestore.FieldValue;auditsCol.doc(auditId).update({status:'open',finishedAt:F.delete(),finishedBy:F.delete(),missingIds:F.delete()})}
+function delScan(i){if(!isSuper()||!confirm('Delete this scan?'))return;auditsCol.doc(auditId).update({scans:firebase.firestore.FieldValue.arrayRemove(audit.scans[i])})}
 async function startAudit(){
   const name=$('aName').value.trim()||('Audit '+new Date().toISOString().slice(0,10));
   const factory=$('aFactory').value;
@@ -183,31 +193,43 @@ async function toggleCam(){
   }catch(e){cam=null;$('camBox').classList.add('hidden');alert('Camera error: '+(e&&e.message?e.message:e))}
 }
 async function stopCam(){try{await cam.stop();cam.clear()}catch(e){} cam=null;$('camBox').classList.add('hidden');$('camBtn').textContent='📷 Scan with camera'}
-function stats(){
-  const okIds=new Set(audit.scans.filter(s=>s.result==='ok').map(s=>s.machineId));
-  const missing=audit.expected.filter(id=>!okIds.has(id)).map(id=>machines.find(m=>m.id===id)).filter(Boolean);
-  const issues=audit.scans.filter(s=>['not_in_list','wrong_factory','disposed'].includes(s.result));
+function stats(a){
+  a=a||audit;
+  const okIds=new Set(a.scans.filter(s=>s.result==='ok').map(s=>s.machineId));
+  const missing=a.expected.filter(id=>!okIds.has(id)).map(id=>machines.find(m=>m.id===id)).filter(Boolean);
+  const issues=a.scans.filter(s=>['not_in_list','wrong_factory','disposed'].indexOf(s.result)>-1);
   return{okIds,missing,issues};
 }
 function renderAudit(){
   const {okIds,missing,issues}=stats();
   $('aTitle').textContent=audit.name; $('aMeta').textContent=`${audit.factory} · ${audit.status.toUpperCase()} · by ${audit.startedBy}`;
   $('sExp').textContent=audit.expected.length; $('sOk').textContent=okIds.size; $('sLeft').textContent=missing.length; $('sExtra').textContent=issues.length;
-  const closed=audit.status!=='open'; $('scanCard').classList.toggle('hidden',closed); $('finishBtn').classList.toggle('hidden',closed);
+  const closed=audit.status!=='open'; $('scanCard').classList.toggle('hidden',closed); $('finishBtn').classList.toggle('hidden',closed); $('reopenBtn').classList.toggle('hidden',!(closed&&isSuper()));
   $('missTbl').innerHTML='<tr><th>Asset/SAP</th><th>Serial</th><th>Model</th></tr>'+missing.map(m=>`<tr><td>${esc(m.assetNum)}</td><td>${esc(m.serialNum)}</td><td>${esc(m.brand)} ${esc(m.model)}</td></tr>`).join('');
-  $('logTbl').innerHTML='<tr><th>Time</th><th>Code</th><th>Result</th></tr>'+[...audit.scans].reverse().map(s=>`<tr><td>${new Date(s.ts).toLocaleTimeString()}</td><td>${esc(s.code)}</td><td>${esc(s.result)}</td></tr>`).join('');
+  $('logTbl').innerHTML='<tr><th>Time</th><th>Code</th><th>Result</th>'+(isSuper()?'<th></th>':'')+'</tr>'+audit.scans.map((x,i)=>`<tr><td>${new Date(x.ts).toLocaleTimeString()}</td><td>${esc(x.code)}</td><td>${esc(x.result)}</td>${isSuper()?`<td><button class="red" style="padding:4px 8px" onclick="delScan(${i})">✕</button></td>`:''}</tr>`).reverse().join('');
 }
-async function finishAudit(){
+function finishAudit(){
   const {missing}=stats();
-  if(!confirm(`Finish audit? ${missing.length} machine(s) not scanned will be recorded as missing.`))return;
-  auditsCol.doc(auditId).update({status:'closed',finishedAt:firebase.firestore.FieldValue.serverTimestamp(),finishedBy:user.name||user.username,missingIds:missing.map(m=>m.id)});
+  if(!confirm(`Finish audit? ${missing.length} machine(s) not scanned will be recorded as missing. The report will download now.`))return;
+  const local=Object.assign({},audit,{status:'closed',finishedBy:user.name||user.username,finishedLocal:Date.now()});
+  auditsCol.doc(auditId).update({status:'closed',finishedAt:firebase.firestore.FieldValue.serverTimestamp(),finishedBy:user.name||user.username,missingIds:missing.map(m=>m.id)}).catch(e=>alert('Save failed: '+e.message));
+  exportAudit(local);
 }
-function exportAudit(){
-  const {missing}=stats(); const row=m=>({'Asset/SAP #':m.assetNum,'Serial #':m.serialNum,'Seq #':m.seqNum,'Brand':m.brand,'Model':m.model,'Factory':m.factory});
-  const wb=XLSX.utils.book_new(), add=(n,d)=>XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(d.length?d:[{Info:'None'}]),n);
-  add('Missing',missing.map(row));
-  add('Scans',audit.scans.map(s=>({Time:new Date(s.ts).toLocaleString(),Code:s.code,Result:s.result,'Scanned By':s.by})));
-  XLSX.writeFile(wb,`audit_${audit.name.replace(/\W+/g,'_')}.xlsx`);
+function exportAudit(a){
+  a=a||audit; if(!a)return;
+  try{
+    const st=stats(a), mm=new Map(machines.map(m=>[m.id,m]));
+    const T=x=>x?new Date(x).toLocaleString():'', D=x=>x&&x.toDate?T(x.toDate()):T(x);
+    const row=m=>m?{'Asset/SAP #':m.assetNum,'Serial #':m.serialNum,'Seq #':m.seqNum,'Count #':m.countNum||'','Brand':m.brand,'Model':m.model,'Registered Factory':m.factory}:{};
+    const cnt=r=>a.scans.filter(x=>x.result===r).length;
+    const wb=XLSX.utils.book_new(), add=(n,d)=>XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(d.length?d:[{Info:'None'}]),n);
+    add('Summary',[['Audit',a.name],['Factory',a.factory],['Status',a.status],['Started by',a.startedBy],['Started at',D(a.startedAt)],['Finished by',a.finishedBy||''],['Finished at',D(a.finishedAt)||T(a.finishedLocal)],['Expected machines',a.expected.length],['Found (OK)',st.okIds.size],['Missing',st.missing.length],['Not in list',cnt('not_in_list')],['Wrong factory',cnt('wrong_factory')],['Disposed but found',cnt('disposed')],['Total scans',a.scans.length],['Report created',T(Date.now())]].map(r=>({Field:r[0],Value:r[1]})));
+    add('Missing',st.missing.map(row));
+    add('Found OK',a.scans.filter(x=>x.result==='ok').map(x=>Object.assign(row(mm.get(x.machineId)),{'Scanned At':T(x.ts),'Scanned By':x.by})));
+    add('Issues',st.issues.map(x=>Object.assign({Result:x.result,Code:x.code},row(mm.get(x.machineId)),{'Scanned At':T(x.ts),'Scanned By':x.by})));
+    add('All Scans',a.scans.map(x=>({Time:T(x.ts),Code:x.code,Result:x.result,'Scanned By':x.by})));
+    XLSX.writeFile(wb,'audit_'+String(a.name).replace(/\W+/g,'_')+'.xlsx');
+  }catch(e){alert('Report failed: '+(e&&e.message?e.message:e))}
 }
 function netUI(){const n=$('net'),on=navigator.onLine;
   n.className=on?'ok':'warn';
