@@ -23,6 +23,7 @@ button.sec{background:#e2e8f0;color:#0f172a}button.red{background:#dc2626}button
 table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:6px;border-bottom:1px solid #e2e8f0}
 .hidden{display:none}.scroll{max-height:300px;overflow:auto}
 #sug button{display:block;width:100%;text-align:left;background:#f8fafc;color:#0f172a;border:1px solid #cbd5e1;margin-bottom:6px;font-weight:500}#sug small{color:#64748b}
+.hrow{padding:12px 0;border-bottom:1px solid #e2e8f0}.btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}.btns button{padding:9px 12px;font-size:13px}.tabs{flex-wrap:nowrap}.tabs button{flex:1;padding:10px 4px;font-size:13px;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -39,7 +40,7 @@ table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;p
 
 <div id="homeView" class="hidden">
   <div class="card row"><div class="grow"><h1>Machine Audit</h1><div class="sub" id="who"></div></div><button class="sec" onclick="logout()">Sign out</button></div>
-  <div class="card row" style="padding:10px"><button id="tabDash" onclick="tab('dash')">Dashboard</button><button id="tabNew" class="sec" onclick="tab('new')">New Audit</button><button id="tabHist" class="sec" onclick="tab('hist')">Audits &amp; Reports</button></div>
+  <div class="card row tabs" style="padding:10px"><button id="tabDash" onclick="tab('dash')">Dashboard</button><button id="tabNew" class="sec" onclick="tab('new')">New Audit</button><button id="tabHist" class="sec" onclick="tab('hist')">Audits &amp; Reports</button></div>
   <div class="card hidden" id="paneDash"><h2>Count Dashboard</h2><div class="sub" style="margin-bottom:8px">Latest audit for each factory. Tap one to open or continue it.</div><div id="dash"></div></div>
   <div class="card hidden" id="paneNew">
     <h2>Start a new audit</h2>
@@ -124,13 +125,16 @@ async function loadDash(){
       <div class="stats" style="margin:8px 0"><div><b>${exp}</b>Expected</div><div><b style="color:#166534">${done}</b>Counted</div><div><b style="color:#dc2626">${st.missing.length}</b>Remaining</div><div><b style="color:#b45309">${st.issues.length}</b>Issues</div></div>
       <div style="background:#e2e8f0;border-radius:6px;height:8px"><div style="width:${pct}%;background:#16a34a;height:8px;border-radius:6px"></div></div><div class="sub" style="margin-top:4px">${pct}% counted</div></div>`}).join('');
 }
-function goHome(t){lsDel('auditCur');if(cam)stopCam();if(unsub){unsub();unsub=null}show('homeView');tab(t||'dash')}
+function goHome(t){pending=false;netUI();lsDel('auditCur');if(cam)stopCam();if(unsub){unsub();unsub=null}show('homeView');tab(t||'dash')}
 async function loadHistory(){
   const box=$('history');box.innerHTML='<div class="sub">Loading…</div>';
   let q;try{q=await auditsCol.orderBy('startedAt','desc').limit(50).get()}catch(e){box.innerHTML='<div class="sub">Could not load audits (offline?)</div>';return}
   hist={};q.docs.forEach(d=>hist[d.id]=d.data());
-  box.innerHTML=q.empty?'<div class="sub">No audits yet</div>':'<table>'+q.docs.map(d=>{const a=d.data(),st=stats(a),dt=a.startedAt&&a.startedAt.toDate?a.startedAt.toDate().toLocaleDateString():'';
-    return `<tr><td><b>${esc(a.name)}</b><div class="sub">${esc(a.factory)} · ${esc(a.startedBy)} · ${dt}${a.remark?' · '+esc(a.remark):''}</div><div class="sub">${esc(a.status)} · ${st.okIds.size}/${a.expected.length} found · ${st.missing.length} missing</div></td><td style="white-space:nowrap"><button class="sec" onclick="openAudit('${d.id}')">Open</button> <button onclick="exportAudit(hist['${d.id}'])">Report</button>${isSuper()?` <button class="sec" onclick="renameAudit('${d.id}')">Rename</button> <button class="red" onclick="deleteAudit('${d.id}')">Delete</button>`:''}</td></tr>`}).join('')+'</table>';
+  box.innerHTML=q.empty?'<div class="sub">No audits yet</div>':q.docs.map(d=>{const a=d.data(),st=stats(a),dt=a.startedAt&&a.startedAt.toDate?a.startedAt.toDate().toLocaleDateString():'';
+    return `<div class="hrow"><div class="row"><b class="grow" style="font-size:16px">${esc(a.name)}</b><span class="sub">${esc(a.status).toUpperCase()}</span></div>
+      <div class="sub">${esc(a.factory)} · ${esc(a.startedBy)} · ${dt}${a.remark?' · '+esc(a.remark):''}</div>
+      <div class="sub"><b>${st.okIds.size}</b>/${a.expected.length} found · <b>${st.missing.length}</b> missing</div>
+      <div class="btns"><button class="sec" onclick="openAudit('${d.id}')">Open</button><button onclick="exportAudit(hist['${d.id}'])">Report</button>${isSuper()?`<button class="sec" onclick="renameAudit('${d.id}')">Rename</button><button class="red" onclick="deleteAudit('${d.id}')">Delete</button>`:''}</div></div>`}).join('');
 }
 async function renameAudit(id){if(!isSuper())return;const n=prompt('New audit name',hist[id].name);if(!n||!n.trim())return;await auditsCol.doc(id).update({name:n.trim()});loadHistory()}
 async function deleteAudit(id){if(!isSuper())return;if(!confirm('Delete "'+hist[id].name+'" and all its scans? This cannot be undone.'))return;await auditsCol.doc(id).delete();loadHistory()}
