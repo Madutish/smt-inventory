@@ -39,11 +39,12 @@ table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;p
 
 <div id="homeView" class="hidden">
   <div class="card row"><div class="grow"><h1>Machine Audit</h1><div class="sub" id="who"></div></div><button class="sec" onclick="logout()">Sign out</button></div>
-  <div class="card row" style="padding:10px"><button id="tabNew" onclick="tab('new')">New Audit</button><button id="tabHist" class="sec" onclick="tab('hist')">Audits &amp; Reports</button></div>
-  <div class="card" id="paneNew">
+  <div class="card row" style="padding:10px"><button id="tabDash" onclick="tab('dash')">Dashboard</button><button id="tabNew" class="sec" onclick="tab('new')">New Audit</button><button id="tabHist" class="sec" onclick="tab('hist')">Audits &amp; Reports</button></div>
+  <div class="card hidden" id="paneDash"><h2>Count Dashboard</h2><div class="sub" style="margin-bottom:8px">Latest audit for each factory. Tap one to open or continue it.</div><div id="dash"></div></div>
+  <div class="card hidden" id="paneNew">
     <h2>Start a new audit</h2>
     <div class="sub" id="nextNo" style="font-weight:700;font-size:14px;color:#185FA5;margin-bottom:8px"></div>
-    <label class="sub">Remark (optional)</label><input id="aName" placeholder="">
+    <label class="sub">Remark (optional)</label><input id="aName" placeholder="e.g. Yard A, night shift">
     <label class="sub">Factory</label><select id="aFactory"></select>
     <button onclick="startAudit()">Start Audit</button>
   </div>
@@ -59,15 +60,15 @@ table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;p
   </div>
   <div class="card" id="scanCard">
     <div id="result"></div>
-    <input id="scanBox" placeholder="Scan barcode / serial / SAP / RFID…" autocomplete="off" autofocus>
+    <input id="scanBox" placeholder="Scan or type count / last digits…" inputmode="numeric" enterkeyhint="go" name="scan-code" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" autofocus>
     <div id="sug"></div>
-    <div class="row" style="margin-bottom:8px"><button class="sec" id="camBtn" onclick="toggleCam()">📷 Scan with camera</button></div>
+    <div class="row" style="margin-bottom:8px"><button id="addBtn" onclick="submitScan()">✓ Add</button><button class="sec" id="kbBtn" onclick="toggleKb()">⌨ Keyboard: 123</button><button class="sec" id="camBtn" onclick="toggleCam()">📷 Scan with camera</button></div>
     <div id="camBox" class="hidden" style="width:100%;margin-bottom:10px"></div>
     <div class="sub">Type a count number or the last digits of a serial/SAP number to search. Scanner must be in keyboard mode (types code + Enter). Tap the box if focus is lost.</div>
   </div>
   <div class="card row">
     <button class="sec" onclick="exportAudit()">Export Report</button>
-    <button class="sec hidden" id="reopenBtn" onclick="reopenAudit()">Reopen Audit</button>
+    <button class="sec hidden" id="reopenBtn" onclick="reopenAudit()">Continue Audit</button>
     <button class="red" id="finishBtn" onclick="finishAudit()">Finish Audit</button>
   </div>
   <div class="card"><h2>Missing machines (not scanned yet)</h2><div class="scroll"><table id="missTbl"></table></div></div>
@@ -85,6 +86,7 @@ const FACTORIES=['Factory 1','Factory 3','Factory 4','Factory 5','Factory 6','Fa
 let pending=false,user=null, machines=[], audit=null, auditId=null, unsub=null;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const lsGet=k=>{try{return localStorage.getItem(k)}catch(e){return null}},lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}},lsDel=k=>{try{localStorage.removeItem(k)}catch(e){}};
 const norm=s=>String(s||'').trim().toLowerCase();
 const isDisposed=m=>norm(m.status)==='disposed';
 function show(v){['loginView','homeView','auditView'].forEach(x=>$(x).classList.toggle('hidden',x!==v))}
@@ -94,23 +96,35 @@ async function login(){
   try{
     const s=await usersCol.where('username','==',$('lu').value.trim()).where('password','==',$('lp').value).where('active','==',true).limit(1).get();
     if(s.empty){$('lerr').textContent='Invalid username or password';return}
-    user=Object.assign({id:s.docs[0].id},s.docs[0].data()); sessionStorage.setItem('auditUser',JSON.stringify(user)); await init(); $('lerr').textContent='';
+    user=Object.assign({id:s.docs[0].id},s.docs[0].data()); lsSet('auditUser',JSON.stringify(Object.assign({},user,{password:''}))); await init(); $('lerr').textContent='';
   }catch(e){$('lerr').textContent='Login failed: '+(e&&e.message?e.message:e)}
 }
-function logout(){sessionStorage.removeItem('auditUser');location.reload()}
+function logout(){lsDel('auditUser');lsDel('auditCur');location.reload()}
 async function init(){
   $('who').textContent='Signed in as '+(user.name||user.username)+(isSuper()?' · Super Admin':'');
   $('aFactory').innerHTML=FACTORIES.map(f=>`<option>${esc(f)}</option>`).join('');
   await new Promise(res=>{let first=true;machinesCol.onSnapshot(s=>{machines=s.docs.map(d=>(Object.assign({id:d.id},d.data())));if(first){first=false;res()}},()=>res())});
-  goHome();
+  const cur=lsGet('auditCur'); if(cur)openAudit(cur); else goHome();
 }
 const isSuper=()=>!!user&&user.superAdmin===true;
 let hist={},prevMap={};
 const fmtNo=n=>'SMT-MC'+(n<10?'00'+n:n<100?'0'+n:''+n);
 async function nextNo(){try{const q=await auditsCol.orderBy('no','desc').limit(1).get();if(!q.empty)return(q.docs[0].data().no||0)+1}catch(e){}return 1}
 async function showNext(){$('nextNo').textContent='Next report ID: '+fmtNo(await nextNo())}
-function tab(t){$('paneNew').classList.toggle('hidden',t!=='new');$('paneHist').classList.toggle('hidden',t!=='hist');$('tabNew').className=t==='new'?'':'sec';$('tabHist').className=t==='hist'?'':'sec';if(t==='hist')loadHistory();if(t==='new')showNext()}
-function goHome(t){if(cam)stopCam();if(unsub){unsub();unsub=null}show('homeView');tab(t||'new')}
+function tab(t){['dash','new','hist'].forEach(k=>{const K=k[0].toUpperCase()+k.slice(1);$('pane'+K).classList.toggle('hidden',k!==t);$('tab'+K).className=k===t?'':'sec'});if(t==='dash')loadDash();if(t==='hist')loadHistory();if(t==='new')showNext()}
+async function loadDash(){
+  const box=$('dash');box.innerHTML='<div class="sub">Loading…</div>';
+  let q;try{q=await auditsCol.orderBy('startedAt','desc').limit(50).get()}catch(e){box.innerHTML='<div class="sub">Could not load (offline?)</div>';return}
+  const latest={};q.docs.forEach(d=>{const a=d.data();if(!latest[a.factory])latest[a.factory]={id:d.id,a:a}});
+  box.innerHTML=FACTORIES.map(f=>{
+    const L=latest[f],tot=machines.filter(m=>m.factory===f&&!isDisposed(m)).length,bx='background:#f8fafc;border-radius:10px;padding:12px;margin-bottom:10px';
+    if(!L)return `<div style="${bx}"><b>${esc(f)}</b><div class="sub">${tot} machines · no audit yet</div></div>`;
+    const st=stats(L.a),done=st.okIds.size,exp=L.a.expected.length,pct=exp?Math.round(done*100/exp):0;
+    return `<div style="${bx};cursor:pointer" onclick="openAudit('${L.id}')"><div class="row"><b class="grow">${esc(f)}</b><span class="sub">${esc(L.a.name)} · ${esc(L.a.status)}</span></div>
+      <div class="stats" style="margin:8px 0"><div><b>${exp}</b>Expected</div><div><b style="color:#166534">${done}</b>Counted</div><div><b style="color:#dc2626">${st.missing.length}</b>Remaining</div><div><b style="color:#b45309">${st.issues.length}</b>Issues</div></div>
+      <div style="background:#e2e8f0;border-radius:6px;height:8px"><div style="width:${pct}%;background:#16a34a;height:8px;border-radius:6px"></div></div><div class="sub" style="margin-top:4px">${pct}% counted</div></div>`}).join('');
+}
+function goHome(t){lsDel('auditCur');if(cam)stopCam();if(unsub){unsub();unsub=null}show('homeView');tab(t||'dash')}
 async function loadHistory(){
   const box=$('history');box.innerHTML='<div class="sub">Loading…</div>';
   let q;try{q=await auditsCol.orderBy('startedAt','desc').limit(50).get()}catch(e){box.innerHTML='<div class="sub">Could not load audits (offline?)</div>';return}
@@ -120,7 +134,7 @@ async function loadHistory(){
 }
 async function renameAudit(id){if(!isSuper())return;const n=prompt('New audit name',hist[id].name);if(!n||!n.trim())return;await auditsCol.doc(id).update({name:n.trim()});loadHistory()}
 async function deleteAudit(id){if(!isSuper())return;if(!confirm('Delete "'+hist[id].name+'" and all its scans? This cannot be undone.'))return;await auditsCol.doc(id).delete();loadHistory()}
-function reopenAudit(){if(!isSuper()||!confirm('Reopen this audit for more scanning?'))return;const F=firebase.firestore.FieldValue;auditsCol.doc(auditId).update({status:'open',finishedAt:F.delete(),finishedBy:F.delete(),missingIds:F.delete()})}
+function reopenAudit(){if(!confirm('Continue this audit? It will reopen for more scanning, and you can finish it again later.'))return;const F=firebase.firestore.FieldValue;auditsCol.doc(auditId).update({status:'open',finishedAt:F.delete(),finishedBy:F.delete(),missingIds:F.delete()})}
 function delScan(i){if(!isSuper()||!confirm('Delete this scan?'))return;auditsCol.doc(auditId).update({scans:firebase.firestore.FieldValue.arrayRemove(audit.scans[i])})}
 async function startAudit(){
   const no=await nextNo(), name=fmtNo(no), remark=$('aName').value.trim();
@@ -130,8 +144,8 @@ async function startAudit(){
   openAudit(ref.id);
 }
 function openAudit(id){
-  auditId=id; show('auditView'); loadPrev();
-  unsub=auditsCol.doc(id).onSnapshot(d=>{if(!d.exists)return;audit=d.data();pending=d.metadata.hasPendingWrites;renderAudit();netUI()});
+  auditId=id; lsSet('auditCur',id); show('auditView'); loadPrev();
+  unsub=auditsCol.doc(id).onSnapshot(d=>{if(!d.exists){if(!d.metadata.fromCache)goHome();return}audit=d.data();pending=d.metadata.hasPendingWrites;renderAudit();netUI()});
   setTimeout(()=>$('scanBox').focus(),200);
 }
 function findMachine(code){
@@ -181,10 +195,9 @@ function record(code,m){
   }
   auditsCol.doc(auditId).update({scans:firebase.firestore.FieldValue.arrayUnion({code,machineId:mid,result,by:user.name||user.username,ts:Date.now()})}).catch(err=>flash('bad','Save error: '+err.message));
 }
-$('scanBox').addEventListener('keydown',e=>{
-  if(e.key!=='Enter'&&e.keyCode!==13)return;
-  const code=e.target.value.trim(); e.target.value=''; $('sug').innerHTML=''; processCode(code);
-});
+function submitScan(){const b=$('scanBox'),c=b.value.trim();b.value='';$('sug').innerHTML='';processCode(c);b.focus()}
+function toggleKb(){const b=$('scanBox'),n=b.inputMode==='numeric';b.inputMode=n?'text':'numeric';$('kbBtn').textContent='⌨ Keyboard: '+(n?'ABC':'123');b.blur();b.focus()}
+$('scanBox').addEventListener('keydown',e=>{if(e.key==='Enter'||e.keyCode===13){e.preventDefault();submitScan()}});
 $('scanBox').addEventListener('input',e=>{
   const v=e.target.value.trim(); if(!audit||v.length<2){$('sug').innerHTML='';return}
   showSug(cands(v).slice(0,8));
@@ -214,7 +227,7 @@ function renderAudit(){
   const {okIds,missing,issues}=stats();
   $('aTitle').textContent=audit.name; $('aMeta').textContent=`${audit.factory} · ${audit.status.toUpperCase()} · by ${audit.startedBy}`+(audit.remark?' · '+audit.remark:'');
   $('sExp').textContent=audit.expected.length; $('sOk').textContent=okIds.size; $('sLeft').textContent=missing.length; $('sExtra').textContent=issues.length;
-  const closed=audit.status!=='open'; $('scanCard').classList.toggle('hidden',closed); $('finishBtn').classList.toggle('hidden',closed); $('reopenBtn').classList.toggle('hidden',!(closed&&isSuper()));
+  const closed=audit.status!=='open'; $('scanCard').classList.toggle('hidden',closed); $('finishBtn').classList.toggle('hidden',closed); $('reopenBtn').classList.toggle('hidden',!closed);
   $('missTbl').innerHTML='<tr><th>Asset/SAP</th><th>Serial</th><th>Model</th></tr>'+missing.map(m=>`<tr><td>${esc(m.assetNum)}</td><td>${esc(m.serialNum)}</td><td>${esc(m.brand)} ${esc(m.model)}</td></tr>`).join('');
   $('logTbl').innerHTML='<tr><th>Time</th><th>Code</th><th>Result</th>'+(isSuper()?'<th></th>':'')+'</tr>'+audit.scans.map((x,i)=>`<tr><td>${new Date(x.ts).toLocaleTimeString()}</td><td>${esc(x.code)}</td><td>${esc(x.result)}</td>${isSuper()?`<td><button class="red" style="padding:4px 8px" onclick="delScan(${i})">✕</button></td>`:''}</tr>`).reverse().join('');
 }
@@ -246,7 +259,7 @@ function netUI(){const n=$('net'),on=navigator.onLine;
   n.textContent=on?(pending?'Online · syncing scans…':'Online · all scans saved'):'OFFLINE · scans are saved on this device and will sync when back online';}
 addEventListener('online',netUI);addEventListener('offline',netUI);netUI();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
-const saved=sessionStorage.getItem('auditUser'); if(saved){user=JSON.parse(saved);init()}
+const saved=lsGet('auditUser'); if(saved){try{user=JSON.parse(saved);$('loginView').classList.add('hidden');init().catch(()=>show('loginView'))}catch(e){show('loginView')}}
 </script>
 </body>
 </html>
